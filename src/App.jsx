@@ -1,9 +1,19 @@
+// src/App.jsx
 import React, { useEffect, useState } from "react";
 import Calendar from "./components/Calendar";
 import ListaClientes from "./components/ListaClientes";
 import ResumenMensual from "./components/ResumenMensual";
 import VistaMensual from "./components/VistaMensual";
-import { loadData, saveData } from "./data/localStorageUtils";
+import Login from "./components/Login";
+import Configuracion from "./components/Configuracion";
+import { auth } from "./firebase";
+import { signOut } from "firebase/auth";
+import {
+  getUserData,
+  saveUserData,
+  listenUserData,
+} from "./data/firebaseUtils";
+import { onAuthStateChanged } from "firebase/auth";
 
 const MESES = [
   "Enero",
@@ -23,113 +33,115 @@ const MESES = [
 function App() {
   const [planillasData, setPlanillasData] = useState({});
   const [gastosMensuales, setGastosMensuales] = useState({});
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
 
-  // Estado para mes y año separados
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState(
     MESES[currentDate.getMonth()]
   );
   const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
 
-  // Migración de datos existentes (una sola vez)
+  const [unidades, setUnidades] = useState([
+    "Depto 1",
+    "Depto 2",
+    "Depto 3",
+    "Casa",
+  ]);
+  const [mostrarConfig, setMostrarConfig] = useState(false);
+
+  // Escuchar autenticación
   useEffect(() => {
-    const shouldMigrate = !localStorage.getItem("migrated_to_year_keys");
-
-    if (shouldMigrate) {
-      console.log("Migrando datos existentes para incluir años...");
-
-      const calendarData = loadData("calendarData", {});
-      const gastosData = loadData("gastosMensuales", {});
-
-      // Migrar datos de calendario
-      const migratedCalendarData = {};
-      Object.entries(calendarData).forEach(([key, value]) => {
-        if (
-          !key.includes("_2024") &&
-          !key.includes("_2025") &&
-          !key.includes("_2026") &&
-          !key.includes("_2023")
-        ) {
-          // Es un dato viejo sin año - asumir que son del año actual o anterior
-          const newKey = `${key}_2024`; // Asumir que datos existentes son de 2024
-          migratedCalendarData[newKey] = value;
-        } else {
-          migratedCalendarData[key] = value;
-        }
-      });
-
-      // Migrar gastos
-      const migratedGastos = {};
-      Object.entries(gastosData).forEach(([mes, gastos]) => {
-        if (
-          !mes.includes("_2024") &&
-          !mes.includes("_2025") &&
-          !mes.includes("_2026") &&
-          !mes.includes("_2023")
-        ) {
-          const newKey = `${mes}_2024`;
-          migratedGastos[newKey] = gastos;
-        } else {
-          migratedGastos[mes] = gastos;
-        }
-      });
-
-      // Guardar datos migrados
-      saveData("calendarData", migratedCalendarData);
-      saveData("gastosMensuales", migratedGastos);
-      localStorage.setItem("migrated_to_year_keys", "true");
-
-      console.log("Migración completada exitosamente");
-
-      // Actualizar estados con datos migrados
-      setPlanillasData(migratedCalendarData);
-      setGastosMensuales(migratedGastos);
-    } else {
-      // Cargar datos normalmente si ya están migrados
-      const calendarData = loadData("calendarData", {});
-      setPlanillasData(calendarData);
-      const gastosData = loadData("gastosMensuales", {});
-      setGastosMensuales(gastosData);
-    }
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setLoading(false);
+    });
+    return () => unsubscribe();
   }, []);
 
-  // Función para actualizar los datos de planillas
-  const updatePlanillasData = (newData) => {
-    setPlanillasData(newData);
-    saveData("calendarData", newData);
+  // Cargar datos cuando el usuario cambia
+  useEffect(() => {
+    if (!user) return;
+
+    // Cargar configuración de unidades
+    getUserData("config").then((data) => {
+      if (data && data.unidades) {
+        setUnidades(data.unidades);
+      }
+    });
+
+    const unsubscribePlanillas = listenUserData("calendarData", (data) => {
+      setPlanillasData(data);
+    });
+
+    const unsubscribeGastos = listenUserData("gastosMensuales", (data) => {
+      setGastosMensuales(data);
+    });
+
+    return () => {
+      unsubscribePlanillas();
+      unsubscribeGastos();
+    };
+  }, [user]);
+
+  const updatePlanillasData = async (newData) => {
+    await saveUserData("calendarData", newData);
   };
 
-  // Función para actualizar los gastos
-  const updateGastosMensuales = (newData) => {
-    setGastosMensuales(newData);
-    saveData("gastosMensuales", newData);
+  const updateGastosMensuales = async (newData) => {
+    await saveUserData("gastosMensuales", newData);
   };
 
-  // SIMPLIFICAR: usar directamente selectedYear en lugar de lógica compleja
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      // Opcional: mostrar mensaje o limpiar estados locales si querés
+    } catch (error) {
+      console.error("Error al cerrar sesión:", error);
+    }
+  };
+
   const displayYear = selectedYear;
 
-  // Generar años disponibles (2 años atrás, año actual, 2 años adelante)
   const availableYears = [];
   for (let i = currentDate.getFullYear() - 2; i <= 2035; i++) {
     availableYears.push(i);
   }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <p className="text-lg font-medium text-gray-600">Cargando...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Login onLogin={() => {}} />;
+  }
+
   return (
     <div className="min-h-screen bg-gray-100 p-4 space-y-8">
-      <h1 className="text-2xl font-bold mb-4">Calendario de Reservas y Gastos</h1>
-      <h2 className="text-2xl font-bold mb-4">Cerros De La Villa</h2>
+      <div className="flex justify-between items-center mb-4">
+        <h1 className="text-2xl font-bold">Gestor de Reservas RC</h1>
+        {user && (
+          <button
+            onClick={handleLogout}
+            className="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded-lg font-medium transition-colors"
+          >
+            Cerrar sesión
+          </button>
+        )}
+      </div>
 
       {/* Selector de mes y año */}
       <div className="max-w-3xl mx-auto mb-6">
         <div className="flex flex-col sm:flex-row gap-4">
           <div className="flex-1">
-            <label
-              htmlFor="mes-selector"
-              className="block text-lg font-medium text-gray-700 mb-2"
-            >
-              Seleccionar Mes:
+            <label className="block text-lg font-medium text-gray-700 mb-2">
+              Mes:
             </label>
             <select
-              id="mes-selector"
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
               className="border p-2 rounded w-full"
@@ -141,16 +153,11 @@ function App() {
               ))}
             </select>
           </div>
-
           <div className="flex-1">
-            <label
-              htmlFor="year-selector"
-              className="block text-lg font-medium text-gray-700 mb-2"
-            >
+            <label className="block text-lg font-medium text-gray-700 mb-2">
               Año:
             </label>
             <select
-              id="year-selector"
               value={selectedYear}
               onChange={(e) => setSelectedYear(parseInt(e.target.value))}
               className="border p-2 rounded w-full"
@@ -163,7 +170,6 @@ function App() {
             </select>
           </div>
         </div>
-
         <div className="mt-3 p-3 bg-blue-50 rounded-lg">
           <p className="text-sm text-blue-800 font-medium">
             Viendo: {selectedMonth} {displayYear}
@@ -171,13 +177,35 @@ function App() {
         </div>
       </div>
 
-      {/* Componentes con displayYear como prop */}
+      {/* Botón para configurar unidades */}
+      <div className="max-w-3xl mx-auto">
+        <button
+          onClick={() => setMostrarConfig(!mostrarConfig)}
+          className="w-full sm:w-auto bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded-lg font-medium transition-colors"
+        >
+          {mostrarConfig ? "Ocultar configuración" : "Configurar unidades"}
+        </button>
+      </div>
+
+      {mostrarConfig && (
+        <div className="max-w-3xl mx-auto">
+          <Configuracion
+            onSave={async (nuevasUnidades) => {
+              setUnidades(nuevasUnidades);
+              setMostrarConfig(false);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Componentes con unidades dinámicas */}
       <Calendar
         planillasData={planillasData}
         updatePlanillasData={updatePlanillasData}
         selectedMonth={selectedMonth}
         displayYear={displayYear}
         MESES={MESES}
+        unidades={unidades}
       />
 
       <hr className="my-6" />
@@ -187,6 +215,7 @@ function App() {
         selectedMonth={selectedMonth}
         displayYear={displayYear}
         MESES={MESES}
+        unidades={unidades}
       />
 
       <ListaClientes
@@ -195,6 +224,7 @@ function App() {
         selectedMonth={selectedMonth}
         displayYear={displayYear}
         MESES={MESES}
+        unidades={unidades}
       />
 
       <ResumenMensual
@@ -204,6 +234,7 @@ function App() {
         selectedMonth={selectedMonth}
         displayYear={displayYear}
         MESES={MESES}
+        unidades={unidades}
       />
     </div>
   );
